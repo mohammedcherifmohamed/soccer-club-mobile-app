@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'package:excel/excel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:soccer_star/excel_export.dart';
 import 'package:soccer_star/model.dart';
 
 void main() {
@@ -139,5 +141,73 @@ void main() {
     expect(s3.categories.length, 1);
     expect(s3.categories.first.birthYear, 2005);
     expect(s3.categoryFor(s3.players.first), isNull);
+  });
+
+  test('Player search matches name, birth year, date, category, and unassigned', () {
+    final s = Store();
+    final unknown = Player(3, 'KHALED', 'Sami', DateTime(2011, 3, 12));
+    s.players.add(unknown);
+
+    expect(s.players.where((p) => s.matchesQuery(p, 'cher')).map((p) => p.id), [1]);
+    expect(s.players.where((p) => s.matchesQuery(p, 'yacine')).map((p) => p.id), [2]);
+    expect(s.players.where((p) => s.matchesQuery(p, '2002')).map((p) => p.id), [2]);
+    expect(s.players.where((p) => s.matchesQuery(p, '24/09/2005')).map((p) => p.id), [1]);
+    expect(s.players.where((p) => s.matchesQuery(p, 'u18')).map((p) => p.id), [2]);
+    expect(s.players.where((p) => s.matchesQuery(p, 'non assigné')).map((p) => p.id), [3]);
+    expect(s.players.where((p) => s.matchesQuery(p, '')).length, 3);
+  });
+
+  test('Player history archives snapshots, preserves unassigned, and survives JSON backup', () {
+    final s = Store();
+    final cherrad = s.players.first;
+    final initialHistoryCount = cherrad.history.length;
+    expect(initialHistoryCount, 1);
+
+    // Archive and keep current results.
+    final archived = s.archivePlayerTest(cherrad, resetCurrent: false);
+    expect(cherrad.history.length, initialHistoryCount + 1);
+    expect(archived.categoryName, 'U15');
+    expect(archived.total, 36);
+    expect(archived.stars, 5);
+    expect(cherrad.results.isNotEmpty, isTrue);
+
+    // Changing category thresholds later does not rewrite archived history.
+    final u15 = s.categories.firstWhere((c) => c.id == 'u15');
+    s.saveCategory(u15.copyWith(starMinimums: [50, 45, 40, 35, 0]));
+    expect(archived.stars, 5);
+
+    // Archive an unassigned player: no category or stars assigned.
+    final unknown = Player(3, 'ZIDANE', 'Karim', DateTime(2012, 1, 1), {'rwb': ['5.5']});
+    s.players.add(unknown);
+    final unassignedEntry = s.archivePlayerTest(unknown, resetCurrent: true);
+    expect(unassignedEntry.assigned, isFalse);
+    expect(unassignedEntry.categoryName, isNull);
+    expect(unassignedEntry.stars, isNull);
+    expect(unknown.results, isEmpty);
+
+    // Round-trip via JSON preserves history.
+    final s2 = Store();
+    s2.restore(s.export());
+    expect(s2.players.first.history.length, initialHistoryCount + 1);
+    expect(s2.allHistoryEntries().length, initialHistoryCount + 2);
+
+    // Delete history entry.
+    s2.deleteHistoryEntry(s2.players.first, archived.id);
+    expect(s2.players.first.history.length, initialHistoryCount);
+  });
+
+  test('Excel export generates valid workbook with Joueurs, Historique, and Catégories sheets', () {
+    final s = Store();
+    final bytes = buildExcelExport(s);
+    expect(bytes.isNotEmpty, isTrue);
+
+    final decoded = Excel.decodeBytes(bytes);
+    expect(decoded.sheets.keys, containsAll(['Joueurs', 'Historique', 'Catégories']));
+    // Header + 2 players
+    expect(decoded['Joueurs'].maxRows, 3);
+    // Header + 1 sample archived test
+    expect(decoded['Historique'].maxRows, 2);
+    // Header + 2 categories
+    expect(decoded['Catégories'].maxRows, 3);
   });
 }

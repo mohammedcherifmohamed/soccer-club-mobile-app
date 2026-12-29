@@ -131,16 +131,95 @@ List<Category> defaultCategories() => [
       ),
     ];
 
+class TestEntry {
+  TestEntry({
+    required this.id,
+    required this.date,
+    required this.venue,
+    required Map<String, List<String>> results,
+    required this.categoryName,
+    required this.scores,
+    required this.total,
+    required this.maxScore,
+    required this.stars,
+  }) : results = results.map((k, v) => MapEntry(k, List<String>.from(v)));
+
+  final int id;
+  final DateTime date;
+  final String venue;
+  final Map<String, List<String>> results;
+  final String? categoryName;
+  final Map<String, Score?> scores;
+  final int total;
+  final int maxScore;
+  final int? stars; // null when player was unassigned at archive time
+
+  bool get assigned => categoryName != null;
+  int get done => exercises.where((e) => bestAttemptFor(e, results[e.key] ?? []) != null).length;
+  bool get complete => done == exercises.length;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'date': date.toIso8601String(),
+        'venue': venue,
+        'r': results,
+        'cat': categoryName,
+        'scores': scores.map((k, v) => MapEntry(k, v == null ? null : {'b': v.best, 'p': v.points})),
+        'total': total,
+        'max': maxScore,
+        'stars': stars,
+      };
+
+  factory TestEntry.fromJson(Map<String, dynamic> j) {
+    final rawResults = (j['r'] as Map<String, dynamic>)
+        .map((k, v) => MapEntry(k, List<String>.from(v as List)));
+    final rawScores = (j['scores'] as Map<String, dynamic>?)?.map(
+          (k, v) => MapEntry(
+            k,
+            v == null
+                ? null
+                : Score(((v as Map<String, dynamic>)['b'] as num).toDouble(), v['p'] as int),
+          ),
+        ) ??
+        <String, Score?>{};
+    return TestEntry(
+      id: j['id'] as int,
+      date: DateTime.parse(j['date'] as String),
+      venue: j['venue'] as String,
+      results: rawResults,
+      categoryName: j['cat'] as String?,
+      scores: rawScores,
+      total: (j['total'] as num?)?.toInt() ?? 0,
+      maxScore: (j['max'] as num?)?.toInt() ?? maxTotal,
+      stars: (j['stars'] as num?)?.toInt(),
+    );
+  }
+}
+
 class Player {
-  Player(this.id, this.last, this.first, this.dob, [Map<String, List<String>>? results])
-      : results = results ?? {};
+  Player(
+    this.id,
+    this.last,
+    this.first,
+    this.dob, [
+    Map<String, List<String>>? results,
+    List<TestEntry>? history,
+  ])  : results = results ?? {},
+        history = history ?? [];
   final int id;
   final String last, first;
   final DateTime dob;
   final Map<String, List<String>> results;
+  final List<TestEntry> history;
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'last': last, 'first': first, 'dob': dob.toIso8601String(), 'r': results};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'last': last,
+        'first': first,
+        'dob': dob.toIso8601String(),
+        'r': results,
+        'h': history.map((e) => e.toJson()).toList(),
+      };
 
   factory Player.fromJson(Map<String, dynamic> j) => Player(
         j['id'] as int,
@@ -148,6 +227,10 @@ class Player {
         j['first'] as String,
         DateTime.parse(j['dob'] as String),
         (j['r'] as Map<String, dynamic>).map((k, v) => MapEntry(k, List<String>.from(v as List))),
+        (j['h'] as List?)
+                ?.map((e) => TestEntry.fromJson(e as Map<String, dynamic>))
+                .toList() ??
+            [],
       );
 }
 
@@ -205,10 +288,39 @@ class Store extends ChangeNotifier {
   DateTime testDate = DateTime(2019, 8, 3);
   List<Category> categories = defaultCategories();
   List<Player> players = [
-    Player(1, 'CHERRAD', 'Abdallah', DateTime(2005, 9, 24), {
-      'rwb': ['5.53'], 'dri': ['18.71'], 'tur': ['27.75'],
-      'sho': ['8', '4'], 'spd': ['13.65'], 'hea': ['2'],
-    }),
+    Player(
+      1,
+      'CHERRAD',
+      'Abdallah',
+      DateTime(2005, 9, 24),
+      {
+        'rwb': ['5.53'], 'dri': ['18.71'], 'tur': ['27.75'],
+        'sho': ['8', '4'], 'spd': ['13.65'], 'hea': ['2'],
+      },
+      [
+        TestEntry(
+          id: 1001,
+          date: DateTime(2019, 5, 10),
+          venue: 'Cheraga',
+          results: {
+            'rwb': ['5.90'], 'dri': ['19.80'], 'tur': ['29.50'],
+            'sho': ['6', '4'], 'spd': ['14.10'], 'hea': ['1'],
+          },
+          categoryName: 'U15',
+          scores: const {
+            'rwb': Score(5.90, 3),
+            'dri': Score(19.80, 6),
+            'tur': Score(29.50, 6),
+            'sho': Score(10, 3),
+            'spd': Score(14.10, 0),
+            'hea': Score(1, 3),
+          },
+          total: 21,
+          maxScore: 60,
+          stars: 3,
+        ),
+      ],
+    ),
     Player(2, 'BENALI', 'Yacine', DateTime(2002, 4, 15), {
       'rwb': ['5.05'], 'dri': ['17.40'], 'tur': ['25.90'],
       'sho': ['9', '6'], 'spd': ['12.30'], 'hea': ['3'],
@@ -239,6 +351,63 @@ class Store extends ChangeNotifier {
 
   int completedCount(Player p) =>
       exercises.where((e) => bestAttemptFor(e, p.results[e.key] ?? []) != null).length;
+
+  /// Filters players by text query (last name, first name, birth date/year, or category name).
+  bool matchesQuery(Player p, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final cat = categoryFor(p);
+    final haystack = [
+      p.last,
+      p.first,
+      '${p.last} ${p.first}',
+      '${p.first} ${p.last}',
+      frDate(p.dob),
+      '${p.dob.year}',
+      cat?.name ?? 'non assigné',
+    ].join(' ').toLowerCase();
+    return haystack.contains(q);
+  }
+
+  /// Archives a snapshot of the player's current test results into their history.
+  TestEntry archivePlayerTest(Player p, {bool resetCurrent = false}) {
+    final cat = categoryFor(p);
+    final r = resultFor(p);
+    final entry = TestEntry(
+      id: DateTime.now().microsecondsSinceEpoch,
+      date: testDate,
+      venue: venue,
+      results: p.results,
+      categoryName: cat?.name,
+      scores: r == null ? {} : Map<String, Score?>.from(r.scores),
+      total: r?.total ?? 0,
+      maxScore: maxTotal,
+      stars: r == null ? null : (r.complete ? r.stars : 0),
+    );
+    p.history.insert(0, entry);
+    if (resetCurrent) {
+      p.results.clear();
+    }
+    changed();
+    return entry;
+  }
+
+  void deleteHistoryEntry(Player p, int entryId) {
+    p.history.removeWhere((e) => e.id == entryId);
+    changed();
+  }
+
+  List<({Player player, TestEntry entry})> allHistoryEntries() {
+    final items = <({Player player, TestEntry entry})>[
+      for (final p in players)
+        for (final e in p.history) (player: p, entry: e),
+    ];
+    items.sort((a, b) {
+      final byDate = b.entry.date.compareTo(a.entry.date);
+      return byDate != 0 ? byDate : b.entry.id.compareTo(a.entry.id);
+    });
+    return items;
+  }
 
   /// Validates and adds or updates a category. Returns an error message on failure, else null.
   String? saveCategory(Category draft) {

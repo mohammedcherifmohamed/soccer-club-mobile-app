@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'certificate.dart';
+import 'excel_export.dart';
 import 'model.dart';
 
 const ink = Color(0xFF12286B);
@@ -60,13 +61,14 @@ class _HomeState extends State<HomeScreen> {
           listenable: store,
           // Not const: a const tab would not redraw when the data changes.
           // ignore: prefer_const_constructors
-          builder: (context, _) => [PlayersTab(), CategoriesTab(), BackupTab()][tab],
+          builder: (context, _) => [PlayersTab(), HistoryTab(), CategoriesTab(), BackupTab()][tab],
         ),
         bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
           onDestinationSelected: (i) => setState(() => tab = i),
           destinations: const [
             NavigationDestination(icon: Icon(Icons.groups), label: 'Joueurs'),
+            NavigationDestination(icon: Icon(Icons.history), label: 'Historique'),
             NavigationDestination(icon: Icon(Icons.category), label: 'Catégories'),
             NavigationDestination(icon: Icon(Icons.save), label: 'Sauvegarde'),
           ],
@@ -83,6 +85,13 @@ class PlayersTab extends StatefulWidget {
 class _PlayersTabState extends State<PlayersTab> {
   static const _unassignedFilter = '__unassigned__';
   String? filter; // null = all, _unassignedFilter = unassigned, otherwise category.id
+  final searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    searchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -92,7 +101,9 @@ class _PlayersTabState extends State<PlayersTab> {
         ? filter
         : null;
     final unassigned = store.unassignedPlayers();
+    final query = searchCtrl.text;
     final visiblePlayers = store.players.where((p) {
+      if (!store.matchesQuery(p, query)) return false;
       if (activeFilter == null) return true;
       final cat = store.categoryFor(p);
       if (activeFilter == _unassignedFilter) return cat == null;
@@ -120,6 +131,24 @@ class _PlayersTabState extends State<PlayersTab> {
         },
       ),
       const Divider(color: ink, thickness: 2),
+      TextField(
+        controller: searchCtrl,
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search),
+          hintText: 'Rechercher un joueur (nom, prénom, année, catégorie)...',
+          border: const OutlineInputBorder(),
+          isDense: true,
+          suffixIcon: query.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Effacer',
+                  icon: const Icon(Icons.clear),
+                  onPressed: () => setState(() => searchCtrl.clear()),
+                ),
+        ),
+        onChanged: (_) => setState(() {}),
+      ),
+      const SizedBox(height: 10),
       SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(children: [
@@ -151,9 +180,14 @@ class _PlayersTabState extends State<PlayersTab> {
       ),
       const SizedBox(height: 8),
       if (visiblePlayers.isEmpty)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 24),
-          child: Text('Aucun joueur dans cette vue.', textAlign: TextAlign.center),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 24),
+          child: Text(
+            query.trim().isEmpty
+                ? 'Aucun joueur dans cette vue.'
+                : 'Aucun joueur trouvé pour "${query.trim()}".',
+            textAlign: TextAlign.center,
+          ),
         ),
       for (final p in visiblePlayers) _playerTile(context, p),
       const SizedBox(height: 16),
@@ -269,6 +303,47 @@ class _AddState extends State<AddPlayerScreen> {
   }
 }
 
+Future<void> _showArchiveDialog(BuildContext context, Player player) async {
+  if (store.completedCount(player) == 0) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Saisissez au moins un résultat avant d\'archiver.')),
+    );
+    return;
+  }
+  final choice = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Archiver ce test ?'),
+      content: Text(
+        'Enregistre les résultats de ${player.last} ${player.first} '
+        'du ${frDate(store.testDate)} (${store.venue}) dans son historique.',
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
+        OutlinedButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Archiver et garder'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Archiver et vider'),
+        ),
+      ],
+    ),
+  );
+  if (choice == null || !context.mounted) return;
+  store.archivePlayerTest(player, resetCurrent: choice);
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(
+        choice
+            ? 'Test archivé et champs réinitialisés.'
+            : 'Test ajouté à l\'historique.',
+      ),
+    ),
+  );
+}
+
 class TestScreen extends StatelessWidget {
   const TestScreen(this.player, {super.key});
   final Player player;
@@ -290,7 +365,16 @@ class TestScreen extends StatelessWidget {
           final r = store.resultFor(player);
           final done = r?.done ?? store.completedCount(player);
           return Scaffold(
-            appBar: AppBar(title: Text('${player.last}, ${cat?.name ?? 'Non assigné'}')),
+            appBar: AppBar(
+              title: Text('${player.last}, ${cat?.name ?? 'Non assigné'}'),
+              actions: [
+                IconButton(
+                  tooltip: 'Historique',
+                  icon: const Icon(Icons.history),
+                  onPressed: () => open(context, PlayerHistoryScreen(player)),
+                ),
+              ],
+            ),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -306,6 +390,7 @@ class TestScreen extends StatelessWidget {
                         width: 72,
                         margin: const EdgeInsets.only(right: 8, top: 6, bottom: 14),
                         child: TextFormField(
+                          key: ValueKey('${player.id}_${e.key}_${i}_${player.history.length}'),
                           initialValue: i < (player.results[e.key]?.length ?? 0)
                               ? player.results[e.key]![i]
                               : '',
@@ -399,6 +484,18 @@ class ReportScreen extends StatelessWidget {
                   'les points, les étoiles et le certificat.',
                   style: TextStyle(color: warnInk),
                 ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.archive_outlined),
+                label: const Text('Archiver ce test dans l\'historique'),
+                onPressed: () => _showArchiveDialog(context, player),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.history),
+                label: Text('Voir l\'historique (${player.history.length})'),
+                onPressed: () => open(context, PlayerHistoryScreen(player)),
+              ),
             ]),
           );
         },
@@ -760,15 +857,265 @@ class _CategoryEditorState extends State<CategoryEditorScreen> {
       );
 }
 
+class HistoryTab extends StatefulWidget {
+  const HistoryTab({super.key});
+  @override
+  State<HistoryTab> createState() => _HistoryTabState();
+}
+
+class _HistoryTabState extends State<HistoryTab> {
+  final searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = searchCtrl.text.trim().toLowerCase();
+    final entries = store.allHistoryEntries().where((item) {
+      if (q.isEmpty) return true;
+      final hay = [
+        item.player.last,
+        item.player.first,
+        item.entry.categoryName ?? 'non assigné',
+        item.entry.venue,
+        frDate(item.entry.date),
+      ].join(' ').toLowerCase();
+      return hay.contains(q);
+    }).toList();
+
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      TextField(
+        controller: searchCtrl,
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search),
+          hintText: 'Rechercher dans l\'historique...',
+          border: const OutlineInputBorder(),
+          isDense: true,
+          suffixIcon: q.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Effacer',
+                  icon: const Icon(Icons.clear),
+                  onPressed: () => setState(() => searchCtrl.clear()),
+                ),
+        ),
+        onChanged: (_) => setState(() {}),
+      ),
+      const SizedBox(height: 12),
+      if (entries.isEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 32),
+          child: Text(
+            q.isEmpty
+                ? 'Aucun test archivé pour le moment.\n'
+                    'Ouvrez le bulletin d\'un joueur puis appuyez sur "Archiver ce test".'
+                : 'Aucun résultat trouvé pour "$q".',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      for (final item in entries)
+        Card(
+          margin: const EdgeInsets.only(bottom: 8),
+          child: ListTile(
+            leading: item.entry.assigned
+                ? CircleAvatar(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Text(item.entry.categoryName!),
+                      ),
+                    ),
+                  )
+                : const CircleAvatar(
+                    backgroundColor: warnBg,
+                    child: Icon(Icons.warning_amber_rounded, color: warnInk),
+                  ),
+            title: Text('${item.player.last} ${item.player.first}'),
+            subtitle: Text('${frDate(item.entry.date)} · ${item.entry.venue}'),
+            trailing: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  item.entry.assigned
+                      ? '${item.entry.total}/${item.entry.maxScore}'
+                      : 'Non assigné',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: item.entry.assigned ? ink : warnInk,
+                  ),
+                ),
+                if (item.entry.assigned && item.entry.complete && (item.entry.stars ?? 0) > 0)
+                  Text('★' * item.entry.stars!, style: const TextStyle(color: flag, fontSize: 12)),
+              ],
+            ),
+            onTap: () => open(context, PlayerHistoryScreen(item.player)),
+          ),
+        ),
+    ]);
+  }
+}
+
+class PlayerHistoryScreen extends StatelessWidget {
+  const PlayerHistoryScreen(this.player, {super.key});
+  final Player player;
+
+  Future<void> _confirmDelete(BuildContext context, TestEntry entry) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Supprimer cette entrée ?'),
+        content: Text(
+          'Supprimer l\'évaluation du ${frDate(entry.date)} (${entry.venue}) '
+          'de l\'historique de ${player.last} ${player.first} ?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: flag),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Supprimer'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      store.deleteHistoryEntry(player, entry.id);
+    }
+  }
+
+  TableRow _row(List<String> cells) => TableRow(children: [
+        for (final c in cells)
+          Padding(padding: const EdgeInsets.all(4), child: Text(c, style: const TextStyle(fontSize: 12))),
+      ]);
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final currentCat = store.categoryFor(player);
+          final sorted = List<TestEntry>.from(player.history)
+            ..sort((a, b) {
+              final byDate = b.date.compareTo(a.date);
+              return byDate != 0 ? byDate : b.id.compareTo(a.id);
+            });
+
+          return Scaffold(
+            appBar: AppBar(title: Text('Historique · ${player.last}')),
+            body: ListView(padding: const EdgeInsets.all(16), children: [
+              Text('${player.last} ${player.first}', style: Theme.of(context).textTheme.titleLarge),
+              Text('Né le ${frDate(player.dob)} · ${currentCat?.name ?? 'Non assigné'}'),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.archive_outlined),
+                label: const Text('Archiver le test actuel'),
+                onPressed: () => _showArchiveDialog(context, player),
+              ),
+              const SizedBox(height: 12),
+              if (sorted.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Text(
+                    'Aucun test archivé pour ce joueur.',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              for (var i = 0; i < sorted.length; i++) ...[
+                _entryCard(context, sorted[i], i + 1 < sorted.length ? sorted[i + 1] : null),
+                const SizedBox(height: 8),
+              ],
+            ]),
+          );
+        },
+      );
+
+  Widget _entryCard(BuildContext context, TestEntry entry, TestEntry? previous) {
+    final canDiff = entry.assigned && previous != null && previous.assigned;
+    final diff = canDiff ? entry.total - previous.total : null;
+    final diffLabel = diff == null ? '' : (diff > 0 ? ' (+$diff)' : (diff < 0 ? ' ($diff)' : ' (=)'));
+
+    return Card(
+      child: ExpansionTile(
+        title: Text(
+          entry.assigned
+              ? '${frDate(entry.date)} · ${entry.total}/${entry.maxScore} pts$diffLabel'
+              : '${frDate(entry.date)} · Non assigné',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text(
+          '${entry.venue} · ${entry.categoryName ?? 'Non assigné'}'
+          '${entry.assigned && entry.complete && (entry.stars ?? 0) > 0 ? '  ${'★' * entry.stars!}' : ''}',
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        children: [
+          Table(
+            border: TableBorder.all(color: ink),
+            columnWidths: const {0: FlexColumnWidth(2)},
+            children: [
+              _row(['Module', 'Résultat', 'Points', 'Observation']),
+              for (final e in exercises)
+                _row([
+                  e.name,
+                  (entry.scores[e.key]?.best ?? bestAttemptFor(e, entry.results[e.key] ?? []))
+                          ?.toString() ??
+                      '-',
+                  entry.scores[e.key]?.points.toString() ?? '-',
+                  entry.scores[e.key] == null ? '-' : observation(entry.scores[e.key]!.points),
+                ]),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: flag),
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Supprimer'),
+              onPressed: () => _confirmDelete(context, entry),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class BackupTab extends StatelessWidget {
   const BackupTab({super.key});
 
-  Future<void> export() => Share.shareXFiles(
+  Future<void> exportExcel(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final bytes = buildExcelExport(store);
+      final stamp =
+          '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}-${DateTime.now().day.toString().padLeft(2, '0')}';
+      await Share.shareXFiles(
+        [
+          XFile.fromData(
+            bytes,
+            mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          ),
+        ],
+        fileNameOverrides: ['soccerstar-export-$stamp.xlsx'],
+      );
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Impossible de générer le fichier Excel.')),
+      );
+    }
+  }
+
+  Future<void> exportJson() => Share.shareXFiles(
         [XFile.fromData(utf8.encode(store.export()), mimeType: 'application/json')],
         fileNameOverrides: ['soccerstar-sauvegarde.json'],
       );
 
-  Future<void> import(BuildContext context) async {
+  Future<void> importJson(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
     final file = await openFile();
     if (file == null) return;
@@ -782,8 +1129,44 @@ class BackupTab extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
-        FilledButton(onPressed: export, child: const Text('Envoyer une sauvegarde')),
-        OutlinedButton(onPressed: () => import(context), child: const Text('Restaurer un fichier')),
-      ]);
+  Widget build(BuildContext context) {
+    final historyCount = store.allHistoryEntries().length;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      Text(
+        '${store.players.length} joueur(s) · $historyCount test(s) archivé(s) · '
+        '${store.categories.length} catégorie(s)',
+        style: Theme.of(context).textTheme.bodyMedium,
+      ),
+      const SizedBox(height: 16),
+      const Text('Exportation Excel (.xlsx)', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 4),
+      const Text(
+        'Crée un classeur Excel avec 3 feuilles : Joueurs, Historique et Catégories.',
+      ),
+      const SizedBox(height: 8),
+      FilledButton.icon(
+        icon: const Icon(Icons.table_view),
+        onPressed: () => exportExcel(context),
+        label: const Text('Exporter en Excel (.xlsx)'),
+      ),
+      const SizedBox(height: 24),
+      const Divider(color: ink),
+      const SizedBox(height: 12),
+      const Text('Sauvegarde complète (JSON)', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 4),
+      const Text('Pour restaurer intégralement toutes les données sur ce téléphone ou un autre.'),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        icon: const Icon(Icons.upload_file),
+        onPressed: exportJson,
+        label: const Text('Envoyer une sauvegarde (JSON)'),
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        icon: const Icon(Icons.restore),
+        onPressed: () => importJson(context),
+        label: const Text('Restaurer une sauvegarde (JSON)'),
+      ),
+    ]);
+  }
 }
