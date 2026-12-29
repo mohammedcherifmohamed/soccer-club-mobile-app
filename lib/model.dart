@@ -157,31 +157,41 @@ class Score {
   final int points;
 }
 
-Score? scoreFor(Exercise e, List<String> raw, List<double> bands) {
+double? bestAttemptFor(Exercise e, List<String> raw) {
   final values = raw.map((s) => double.tryParse(s.trim().replaceAll(',', '.'))).toList();
-  double best;
   if (e.isSum) {
     if (values.length < 2 || values[0] == null || values[1] == null) return null;
-    best = values[0]! + values[1]!;
-  } else {
-    final valid = values.whereType<double>().where((v) => e.lowerIsBetter ? v > 0 : v >= 0).toList();
-    if (valid.isEmpty) return null;
-    best = valid.reduce((a, b) => (e.lowerIsBetter ? a < b : a > b) ? a : b);
+    return values[0]! + values[1]!;
   }
+  final valid = values.whereType<double>().where((v) => e.lowerIsBetter ? v > 0 : v >= 0).toList();
+  if (valid.isEmpty) return null;
+  return valid.reduce((a, b) => (e.lowerIsBetter ? a < b : a > b) ? a : b);
+}
+
+Score? scoreFor(Exercise e, List<String> raw, List<double> bands) {
+  final best = bestAttemptFor(e, raw);
+  if (best == null) return null;
   final i = bands.indexWhere((limit) => e.lowerIsBetter ? best <= limit : best >= limit);
   return Score(best, i < 0 ? 0 : points[i]);
 }
 
+int starsFor(int total, List<int> starMinimums) {
+  final i = starMinimums.indexWhere((min) => total >= min);
+  return i < 0 ? 0 : starCount - i;
+}
+
 class Result {
-  Result(Player p, Map<String, List<double>> bands)
+  Result(Player p, this.category)
       : scores = {
-          for (final e in exercises) e.key: scoreFor(e, p.results[e.key] ?? [], bands[e.key]!),
+          for (final e in exercises)
+            e.key: scoreFor(e, p.results[e.key] ?? [], category.bands[e.key]!),
         };
+  final Category category;
   final Map<String, Score?> scores;
   int get done => scores.values.where((s) => s != null).length;
   bool get complete => done == exercises.length;
   int get total => scores.values.fold(0, (sum, s) => sum + (s?.points ?? 0));
-  int get stars => 5 - starMinimums.indexWhere((min) => total >= min);
+  int get stars => starsFor(total, category.starMinimums);
 }
 
 String observation(int p) =>
@@ -193,38 +203,122 @@ String frDate(DateTime d) =>
 class Store extends ChangeNotifier {
   String venue = 'Cheraga';
   DateTime testDate = DateTime(2019, 8, 3);
-  Map<String, List<double>> bands = defaultBands();
+  List<Category> categories = defaultCategories();
   List<Player> players = [
-    Player(1, 'CHERRAD', 'Abdallah', DateTime(2010, 9, 24), {
+    Player(1, 'CHERRAD', 'Abdallah', DateTime(2005, 9, 24), {
       'rwb': ['5.53'], 'dri': ['18.71'], 'tur': ['27.75'],
       'sho': ['8', '4'], 'spd': ['13.65'], 'hea': ['2'],
     }),
+    Player(2, 'BENALI', 'Yacine', DateTime(2002, 4, 15), {
+      'rwb': ['5.05'], 'dri': ['17.40'], 'tur': ['25.90'],
+      'sho': ['9', '6'], 'spd': ['12.30'], 'hea': ['3'],
+    }),
   ];
 
-  String category(Player p) => 'U${testDate.year - p.dob.year + 1}';
-  Result result(Player p) => Result(p, bands);
+  /// Returns the unique category matching [year], or null if none exists.
+  Category? categoryForYear(int year) {
+    for (final c in categories) {
+      if (c.birthYear == year) return c;
+    }
+    return null;
+  }
+
+  /// Auto-assigns a player strictly by their birth year. Never falls back to another category.
+  Category? categoryFor(Player p) => categoryForYear(p.dob.year);
+
+  /// Returns null when the player's birth year has no matching category.
+  Result? resultFor(Player p) {
+    final c = categoryFor(p);
+    return c == null ? null : Result(p, c);
+  }
+
+  List<Player> playersInCategory(Category c) =>
+      players.where((p) => categoryFor(p)?.id == c.id).toList();
+
+  List<Player> unassignedPlayers() => players.where((p) => categoryFor(p) == null).toList();
+
+  int completedCount(Player p) =>
+      exercises.where((e) => bestAttemptFor(e, p.results[e.key] ?? []) != null).length;
+
+  /// Validates and adds or updates a category. Returns an error message on failure, else null.
+  String? saveCategory(Category draft) {
+    final name = draft.name.trim();
+    if (name.isEmpty) return 'Entrez un nom de catégorie.';
+    if (draft.birthYear < 1900 || draft.birthYear > 2100) {
+      return 'Année de naissance non valide.';
+    }
+    final conflict = categoryForYear(draft.birthYear);
+    if (conflict != null && conflict.id != draft.id) {
+      return 'L\'année ${draft.birthYear} est déjà liée à ${conflict.name}.';
+    }
+    if (draft.starMinimums.length != starCount) {
+      return 'Entrez les 5 seuils d\'étoiles.';
+    }
+    for (var i = 0; i < starCount - 1; i++) {
+      if (draft.starMinimums[i] < draft.starMinimums[i + 1]) {
+        return 'Les seuils d\'étoiles doivent être décroissants (5★ → 1★).';
+      }
+    }
+    final saved = draft.copyWith(name: name);
+    final idx = categories.indexWhere((c) => c.id == saved.id);
+    if (idx >= 0) {
+      categories[idx] = saved;
+    } else {
+      categories.add(saved);
+    }
+    changed();
+    return null;
+  }
+
+  /// Removes a category; players born in its year become unassigned automatically.
+  void deleteCategory(String id) {
+    categories.removeWhere((c) => c.id == id);
+    changed();
+  }
 
   String export() => jsonEncode({
+        'version': 2,
         'venue': venue,
         'date': testDate.toIso8601String(),
-        'bands': bands,
+        'categories': categories.map((c) => c.toJson()).toList(),
         'players': players.map((p) => p.toJson()).toList(),
       });
 
   /// Throws if the text is not a valid backup. Nothing changes in that case.
   void restore(String text) {
     final j = jsonDecode(text) as Map<String, dynamic>;
-    final newBands = (j['bands'] as Map<String, dynamic>).map((k, v) =>
-        MapEntry(k, (v as List).map((n) => (n as num).toDouble()).toList()));
-    if (exercises.any((e) => newBands[e.key]?.length != points.length)) {
-      throw const FormatException('bands');
+    final List<Category> newCategories;
+    if (j.containsKey('categories')) {
+      newCategories = (j['categories'] as List)
+          .map((c) => Category.fromJson(c as Map<String, dynamic>))
+          .toList();
+      final seenYears = <int>{};
+      final seenIds = <String>{};
+      for (final c in newCategories) {
+        if (!seenIds.add(c.id)) throw const FormatException('duplicate category id');
+        if (!seenYears.add(c.birthYear)) throw const FormatException('duplicate birth year');
+      }
+    } else if (j.containsKey('bands')) {
+      // Legacy v1 backup: keep old bands inside U15 (2005) and leave any other year unassigned.
+      final legacyBands = _parseBands(j['bands'] as Map<String, dynamic>);
+      newCategories = [
+        Category(
+          id: 'u15',
+          name: 'U15',
+          birthYear: 2005,
+          bands: legacyBands,
+          starMinimums: List<int>.from(defaultStarMinimums),
+        ),
+      ];
+    } else {
+      throw const FormatException('categories');
     }
     final newPlayers =
         (j['players'] as List).map((p) => Player.fromJson(p as Map<String, dynamic>)).toList();
     final newDate = DateTime.parse(j['date'] as String);
     venue = j['venue'] as String;
     testDate = newDate;
-    bands = newBands;
+    categories = newCategories;
     players = newPlayers;
     changed();
   }

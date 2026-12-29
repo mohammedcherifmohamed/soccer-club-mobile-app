@@ -7,7 +7,11 @@ const _star =
     '<svg viewBox="0 0 24 24"><path fill="#c8101b" d="M12 1l2.6 8H23l-6.8 5 2.6 8-6.8-5-6.8 5 2.6-8L1 9h8.4z"/></svg>';
 
 Future<Uint8List> buildCertificate(Player p) async {
-  final r = store.result(p);
+  final cat = store.categoryFor(p);
+  final r = store.resultFor(p);
+  if (cat == null || r == null) {
+    throw StateError('Player is not assigned to any category');
+  }
   final ink = PdfColor.fromHex('#12286b');
   final red = PdfColor.fromHex('#c8101b');
   pw.Widget line(String t, {double size = 14, PdfColor? color}) => pw.Padding(
@@ -30,7 +34,7 @@ Future<Uint8List> buildCertificate(Player p) async {
         line('THIS CERTIFIES THAT'),
         line('${p.first} ${p.last}'.toUpperCase(), size: 34),
         line('HAS SUCCESSFULLY COMPLETED THE COURSE'),
-        line('OF INSTRUCTION IN THE AGE RANGE ${store.category(p)}'),
+        line('OF INSTRUCTION IN THE AGE RANGE ${cat.name}'),
         pw.SizedBox(height: 20),
         line('AT VENUE: ${store.venue.toUpperCase()}'),
         line('DATE: ${frDate(store.testDate)}'),
