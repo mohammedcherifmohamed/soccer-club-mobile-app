@@ -207,8 +207,8 @@ class Player {
   ])  : results = results ?? {},
         history = history ?? [];
   final int id;
-  final String last, first;
-  final DateTime dob;
+  String last, first;
+  DateTime dob;
   final Map<String, List<String>> results;
   final List<TestEntry> history;
 
@@ -390,6 +390,23 @@ class Store extends ChangeNotifier {
     }
     changed();
     return entry;
+  }
+
+  void updatePlayer(
+    Player p, {
+    required String last,
+    required String first,
+    required DateTime dob,
+  }) {
+    p.last = last.trim().toUpperCase();
+    p.first = first.trim();
+    p.dob = dob;
+    changed();
+  }
+
+  void deletePlayer(int id) {
+    players.removeWhere((p) => p.id == id);
+    changed();
   }
 
   void deleteHistoryEntry(Player p, int entryId) {

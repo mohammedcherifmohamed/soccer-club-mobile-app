@@ -219,8 +219,18 @@ class _PlayersTabState extends State<PlayersTab> {
             ),
       title: Text('${p.last} ${p.first}'),
       subtitle: Text(cat != null ? frDate(p.dob) : '${frDate(p.dob)} · Non assigné'),
-      trailing: Text(
-        (r != null && r.complete) ? '${r.total}/$maxTotal' : '$done/${exercises.length} tests',
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            (r != null && r.complete) ? '${r.total}/$maxTotal' : '$done/${exercises.length} tests',
+          ),
+          IconButton(
+            tooltip: 'Modifier',
+            icon: const Icon(Icons.edit, size: 20),
+            onPressed: () => open(context, AddPlayerScreen(player: p)),
+          ),
+        ],
       ),
       onTap: () => open(context, TestScreen(p)),
     );
@@ -228,15 +238,26 @@ class _PlayersTabState extends State<PlayersTab> {
 }
 
 class AddPlayerScreen extends StatefulWidget {
-  const AddPlayerScreen({super.key});
+  const AddPlayerScreen({super.key, this.player});
+  final Player? player;
   @override
   State<AddPlayerScreen> createState() => _AddState();
 }
 
 class _AddState extends State<AddPlayerScreen> {
-  final last = TextEditingController();
-  final first = TextEditingController();
+  late final TextEditingController last;
+  late final TextEditingController first;
   DateTime? dob;
+
+  bool get isEdit => widget.player != null;
+
+  @override
+  void initState() {
+    super.initState();
+    last = TextEditingController(text: widget.player?.last ?? '');
+    first = TextEditingController(text: widget.player?.first ?? '');
+    dob = widget.player?.dob;
+  }
 
   @override
   void dispose() {
@@ -251,6 +272,12 @@ class _AddState extends State<AddPlayerScreen> {
           .showSnackBar(const SnackBar(content: Text('Remplissez les trois champs.')));
       return;
     }
+    final existing = widget.player;
+    if (existing != null) {
+      store.updatePlayer(existing, last: last.text, first: first.text, dob: dob!);
+      Navigator.pop(context);
+      return;
+    }
     final p = Player(DateTime.now().millisecondsSinceEpoch, last.text.trim().toUpperCase(),
         first.text.trim(), dob!);
     store.players.add(p);
@@ -258,11 +285,52 @@ class _AddState extends State<AddPlayerScreen> {
     Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => TestScreen(p)));
   }
 
+  Future<void> _confirmDelete() async {
+    final existing = widget.player;
+    if (existing == null) return;
+    final histCount = existing.history.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Supprimer ${existing.last} ${existing.first} ?'),
+        content: Text(
+          histCount == 0
+              ? 'Les résultats de ce joueur seront supprimés.'
+              : 'Les résultats et $histCount test(s) archivé(s) de ce joueur seront supprimés.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: flag),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Supprimer'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      store.deletePlayer(existing.id);
+      Navigator.popUntil(context, (route) => route.isFirst);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final matched = dob == null ? null : store.categoryForYear(dob!.year);
+    final oldCat = widget.player == null ? null : store.categoryFor(widget.player!);
+    final catChanged = isEdit && oldCat?.id != matched?.id && matched != null;
     return Scaffold(
-      appBar: AppBar(title: const Text('Nouveau joueur')),
+      appBar: AppBar(
+        title: Text(isEdit ? 'Modifier le joueur' : 'Nouveau joueur'),
+        actions: [
+          if (isEdit)
+            IconButton(
+              tooltip: 'Supprimer',
+              icon: const Icon(Icons.delete),
+              onPressed: _confirmDelete,
+            ),
+        ],
+      ),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         TextField(controller: last, decoration: const InputDecoration(labelText: 'Nom')),
         TextField(controller: first, decoration: const InputDecoration(labelText: 'Prénom')),
@@ -289,7 +357,10 @@ class _AddState extends State<AddPlayerScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Catégorie attribuée automatiquement : ${matched.name} (${matched.birthYear})',
+                  catChanged
+                      ? 'Nouvelle catégorie : ${matched.name} (${matched.birthYear}). '
+                          'Les scores actuels seront recalculés.'
+                      : 'Catégorie attribuée automatiquement : ${matched.name} (${matched.birthYear})',
                   style: TextStyle(color: Colors.green.shade900),
                 ),
               ),
@@ -298,6 +369,15 @@ class _AddState extends State<AddPlayerScreen> {
         if (dob != null && matched == null) _UnassignedWarning(dob!.year),
         const SizedBox(height: 8),
         FilledButton(onPressed: save, child: const Text('Enregistrer')),
+        if (isEdit) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(foregroundColor: flag),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Supprimer ce joueur'),
+            onPressed: _confirmDelete,
+          ),
+        ],
       ]),
     );
   }
@@ -368,6 +448,11 @@ class TestScreen extends StatelessWidget {
             appBar: AppBar(
               title: Text('${player.last}, ${cat?.name ?? 'Non assigné'}'),
               actions: [
+                IconButton(
+                  tooltip: 'Modifier le joueur',
+                  icon: const Icon(Icons.edit),
+                  onPressed: () => open(context, AddPlayerScreen(player: player)),
+                ),
                 IconButton(
                   tooltip: 'Historique',
                   icon: const Icon(Icons.history),
@@ -441,7 +526,16 @@ class ReportScreen extends StatelessWidget {
           final cat = store.categoryFor(player);
           final r = store.resultFor(player);
           return Scaffold(
-            appBar: AppBar(title: const Text('Bulletin du joueur')),
+            appBar: AppBar(
+              title: const Text('Bulletin du joueur'),
+              actions: [
+                IconButton(
+                  tooltip: 'Modifier le joueur',
+                  icon: const Icon(Icons.edit),
+                  onPressed: () => open(context, AddPlayerScreen(player: player)),
+                ),
+              ],
+            ),
             body: ListView(padding: const EdgeInsets.all(16), children: [
               Text('${player.last} ${player.first}', style: Theme.of(context).textTheme.titleLarge),
               Text('Né le ${frDate(player.dob)} · ${cat?.name ?? 'Non assigné'}'),

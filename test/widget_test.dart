@@ -210,4 +210,29 @@ void main() {
     // Header + 2 categories
     expect(decoded['Catégories'].maxRows, 3);
   });
+
+  test('Editing player info updates name, DOB auto-assignment, scores, and delete works', () {
+    final s = Store();
+    final cherrad = s.players.first;
+    expect(s.categoryFor(cherrad)?.name, 'U15');
+    expect(s.resultFor(cherrad)?.total, 36);
+
+    // Move DOB from 2005 (U15) to 2002 (U18) and edit name.
+    s.updatePlayer(cherrad, last: 'cherrad-new', first: 'Amine', dob: DateTime(2002, 3, 10));
+    expect(cherrad.last, 'CHERRAD-NEW');
+    expect(cherrad.first, 'Amine');
+    expect(s.categoryFor(cherrad)?.name, 'U18');
+    expect(s.resultFor(cherrad)?.total, 18);
+    expect(s.resultFor(cherrad)?.stars, 2);
+
+    // Move DOB to an unmatched year (2011): becomes unassigned.
+    s.updatePlayer(cherrad, last: 'cherrad-new', first: 'Amine', dob: DateTime(2011, 3, 10));
+    expect(s.categoryFor(cherrad), isNull);
+    expect(s.resultFor(cherrad), isNull);
+    expect(s.unassignedPlayers().any((p) => p.id == cherrad.id), isTrue);
+
+    // Delete player.
+    s.deletePlayer(cherrad.id);
+    expect(s.players.any((p) => p.id == cherrad.id), isFalse);
+  });
 }
